@@ -9,11 +9,13 @@
   #wrap { position:relative; width:100vw; height:100vh; overflow:hidden; touch-action:none; }
   video, canvas { position:absolute; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
   #msg { position:absolute; top:10px; left:10px; right:10px; color:#fff; z-index:5; font-size:16px; text-shadow:0 0 4px #000; pointer-events:none; }
-  #bar { position:absolute; bottom:0; left:0; right:0; z-index:5; display:flex; gap:8px; padding:10px; overflow-x:auto; background:rgba(0,0,0,0.5); }
+  #bar { position:absolute; bottom:90px; left:0; right:0; z-index:5; display:flex; gap:8px; padding:10px; overflow-x:auto; background:rgba(0,0,0,0.5); }
   #bar button, #bar label { flex:0 0 auto; padding:12px 16px; font-size:16px; border:0; border-radius:20px; background:#fff; }
   #bar button.on { background:#00e676; }
   #bar label { background:#ffd54f; }
   #bar #reset { background:#90caf9; }
+  #shutter { position:absolute; bottom:12px; left:50%; margin-left:-33px; width:66px; height:66px; border-radius:50%; border:5px solid #fff; background:rgba(255,255,255,0.35); z-index:6; }
+  #preview { position:absolute; top:44px; right:10px; width:80px; z-index:6; border:2px solid #fff; display:none; }
   #file { display:none; }
 </style>
 </head>
@@ -22,7 +24,9 @@
   <div id="msg">Loading...</div>
   <video id="video" autoplay playsinline muted></video>
   <canvas id="canvas"></canvas>
+  <img id="preview">
   <div id="bar"></div>
+  <button id="shutter"></button>
 </div>
 <input type="file" id="file" accept="image/*">
 <script type="module">
@@ -35,6 +39,8 @@ const ctx = canvas.getContext("2d");
 const msg = document.getElementById("msg");
 const bar = document.getElementById("bar");
 const fileInput = document.getElementById("file");
+const shutter = document.getElementById("shutter");
+const preview = document.getElementById("preview");
 
 const POSES = {
   "Standing": [[.5,.2],[.58,.3],[.42,.3],[.6,.45],[.4,.45],[.6,.58],[.4,.58],[.55,.58],[.45,.58],[.55,.78],[.45,.78],[.55,.95],[.45,.95]],
@@ -49,7 +55,6 @@ const LINES = [[1,2],[1,3],[3,5],[2,4],[4,6],[1,7],[2,8],[7,8],[7,9],[9,11],[8,1
 // How strict the match is. Smaller = stricter. Try 0.15 to 0.3.
 const STRICT = 0.2;
 
-// The guide can be moved and resized: offset in screen fractions, and a size factor.
 let offX = 0, offY = 0, zoom = 1;
 
 let current = "Standing";
@@ -92,7 +97,7 @@ const imageLandmarker = await PoseLandmarker.createFromOptions(vision, {
 const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
 video.srcObject = stream;
 await video.play();
-msg.textContent = "Drag the guide, pinch to resize";
+msg.textContent = "Drag the guide, pinch to resize, tap the circle for a photo";
 
 function makeCutout(img, mask) {
   const w = mask.width, h = mask.height;
@@ -143,15 +148,14 @@ fileInput.onchange = async () => {
   fileInput.value = "";
 };
 
-// Touch: one finger drags, two fingers pinch. The camera is mirrored, so x is flipped.
 let last = null, lastDist = 0;
 wrap.addEventListener("touchstart", e => {
-  if (e.target.closest("#bar")) return;
+  if (e.target.closest("#bar") || e.target.closest("#shutter")) return;
   if (e.touches.length === 1) last = [e.touches[0].clientX, e.touches[0].clientY];
   if (e.touches.length === 2) lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
 }, { passive: true });
 wrap.addEventListener("touchmove", e => {
-  if (e.target.closest("#bar")) return;
+  if (e.target.closest("#bar") || e.target.closest("#shutter")) return;
   e.preventDefault();
   if (e.touches.length === 1 && last) {
     const x = e.touches[0].clientX, y = e.touches[0].clientY;
@@ -167,7 +171,32 @@ wrap.addEventListener("touchmove", e => {
 }, { passive: false });
 wrap.addEventListener("touchend", () => { last = null; lastDist = 0; });
 
-// Place a guide point on the screen with the current move and size.
+// Take a clean photo: only the camera picture, no guide, no shadow.
+// The photo is cropped the same way the screen shows the camera, and not mirrored.
+shutter.onclick = () => {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const sw = wrap.clientWidth, sh = wrap.clientHeight;
+  const screenRatio = sw / sh, videoRatio = vw / vh;
+  let cropW = vw, cropH = vh, cropX = 0, cropY = 0;
+  if (videoRatio > screenRatio) { cropW = vh * screenRatio; cropX = (vw - cropW) / 2; }
+  else { cropH = vw / screenRatio; cropY = (vh - cropH) / 2; }
+  const c = document.createElement("canvas");
+  c.width = cropW; c.height = cropH;
+  c.getContext("2d").drawImage(video, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+  c.toBlob(blob => {
+    const url = URL.createObjectURL(blob);
+    preview.src = url;
+    preview.style.display = "block";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "posemate-" + Date.now() + ".jpg";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    msg.textContent = "Photo saved";
+  }, "image/jpeg", 0.95);
+};
+
 function place(p) {
   return [0.5 + (p[0] - 0.5) * zoom - offX, 0.5 + (p[1] - 0.5) * zoom + offY];
 }
