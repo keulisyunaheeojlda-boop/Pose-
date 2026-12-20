@@ -1,15 +1,17 @@
+
 <!DOCTYPE html>
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pose Guide</title>
+<title>PoseMate</title>
 <style>
-  body { margin:0; background:#000; }
-  #wrap { position:relative; width:100vw; height:100vh; }
-  video, canvas { position:absolute; width:100%; height:100%; object-fit:cover; }
-  video { transform: scaleX(-1); }
-  canvas { transform: scaleX(-1); }
-  #msg { position:absolute; top:10px; left:10px; color:#fff; font-family:sans-serif; z-index:5; }
+  body { margin:0; background:#000; font-family:sans-serif; }
+  #wrap { position:relative; width:100vw; height:100vh; overflow:hidden; }
+  video, canvas { position:absolute; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+  #msg { position:absolute; top:10px; left:10px; right:10px; color:#fff; z-index:5; font-size:16px; }
+  #bar { position:absolute; bottom:0; left:0; right:0; z-index:5; display:flex; gap:8px; padding:10px; overflow-x:auto; background:rgba(0,0,0,0.5); }
+  #bar button { flex:0 0 auto; padding:12px 16px; font-size:16px; border:0; border-radius:20px; background:#fff; }
+  #bar button.on { background:#00e676; }
 </style>
 </head>
 <body>
@@ -17,14 +19,42 @@
   <div id="msg">Loading...</div>
   <video id="video" autoplay playsinline muted></video>
   <canvas id="canvas"></canvas>
+  <div id="bar"></div>
 </div>
 <script type="module">
-import { PoseLandmarker, FilesetResolver, DrawingUtils } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+import { PoseLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 
 const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
 const msg = document.getElementById("msg");
+const bar = document.getElementById("bar");
+
+// Guide poses: simple body points, x and y from 0 to 1 on the screen.
+// Order: 0 nose, 1 left shoulder, 2 right shoulder, 3 left elbow, 4 right elbow,
+// 5 left wrist, 6 right wrist, 7 left hip, 8 right hip, 9 left knee, 10 right knee,
+// 11 left ankle, 12 right ankle
+const POSES = {
+  "Standing": [[.5,.2],[.58,.3],[.42,.3],[.6,.45],[.4,.45],[.6,.58],[.4,.58],[.55,.58],[.45,.58],[.55,.78],[.45,.78],[.55,.95],[.45,.95]],
+  "Hands up": [[.5,.2],[.58,.3],[.42,.3],[.68,.2],[.32,.2],[.7,.08],[.3,.08],[.55,.58],[.45,.58],[.55,.78],[.45,.78],[.55,.95],[.45,.95]],
+  "Hands on hips": [[.5,.2],[.58,.3],[.42,.3],[.68,.45],[.32,.45],[.58,.58],[.42,.58],[.55,.58],[.45,.58],[.55,.78],[.45,.78],[.55,.95],[.45,.95]],
+  "Wide arms": [[.5,.2],[.58,.3],[.42,.3],[.72,.32],[.28,.32],[.88,.34],[.12,.34],[.55,.58],[.45,.58],[.57,.78],[.43,.78],[.58,.95],[.42,.95]]
+};
+// MediaPipe landmark numbers for the same 13 points
+const IDX = [0,11,12,13,14,15,16,23,24,25,26,27,28];
+const LINES = [[1,2],[1,3],[3,5],[2,4],[4,6],[1,7],[2,8],[7,8],[7,9],[9,11],[8,10],[10,12]];
+
+let current = "Standing";
+for (const name of Object.keys(POSES)) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => { current = name; mark(); };
+  bar.appendChild(b);
+}
+function mark() {
+  for (const b of bar.children) b.className = b.textContent === current ? "on" : "";
+}
+mark();
 
 const vision = await FilesetResolver.forVisionTasks(
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
@@ -36,24 +66,49 @@ const poseLandmarker = await PoseLandmarker.createFromOptions(vision, {
   numPoses: 1
 });
 
-const stream = await navigator.mediaDevices.getUserMedia({
-  video: { facingMode: "user" }
-});
+const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" } });
 video.srcObject = stream;
 await video.play();
-canvas.width = video.videoWidth;
-canvas.height = video.videoHeight;
-msg.textContent = "Stand back so your whole body is visible";
+msg.textContent = "Stand back, copy the outline";
 
-const drawing = new DrawingUtils(ctx);
+// Turn a list of 13 points into a shape that does not depend on size or position.
+function normalize(pts) {
+  const sx = (pts[1][0] + pts[2][0]) / 2, sy = (pts[1][1] + pts[2][1]) / 2;
+  const hx = (pts[7][0] + pts[8][0]) / 2, hy = (pts[7][1] + pts[8][1]) / 2;
+  const torso = Math.hypot(sx - hx, sy - hy) || 1;
+  return pts.map(p => [(p[0] - hx) / torso, (p[1] - hy) / torso]);
+}
+
+function draw(pts, color, w, h) {
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 6;
+  for (const [a, b] of LINES) {
+    ctx.beginPath();
+    ctx.moveTo(pts[a][0] * w, pts[a][1] * h);
+    ctx.lineTo(pts[b][0] * w, pts[b][1] * h);
+    ctx.stroke();
+  }
+  for (const p of pts) { ctx.beginPath(); ctx.arc(p[0] * w, p[1] * h, 7, 0, 7); ctx.fill(); }
+}
 
 function loop() {
-  const result = poseLandmarker.detectForVideo(video, performance.now());
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  for (const landmarks of result.landmarks) {
-    drawing.drawLandmarks(landmarks, { radius: 4, color: "#00ff88" });
-    drawing.drawConnectors(landmarks, PoseLandmarker.POSE_CONNECTIONS, { color: "#ffffff", lineWidth: 3 });
+  const w = canvas.width = canvas.clientWidth;
+  const h = canvas.height = canvas.clientHeight;
+  ctx.clearRect(0, 0, w, h);
+  const guide = POSES[current];
+  let color = "rgba(255,80,80,0.9)";
+  if (video.videoWidth) {
+    const result = poseLandmarker.detectForVideo(video, performance.now());
+    if (result.landmarks.length) {
+      const lm = result.landmarks[0];
+      const live = IDX.map(i => [lm[i].x, lm[i].y]);
+      const g = normalize(guide), l = normalize(live);
+      let err = 0;
+      for (let i = 0; i < g.length; i++) err += Math.hypot(g[i][0] - l[i][0], g[i][1] - l[i][1]);
+      err /= g.length;
+      if (err < 0.35) color = "rgba(0,230,118,0.95)";
+    }
   }
+  draw(guide, color, w, h);
   requestAnimationFrame(loop);
 }
 loop();
